@@ -30,6 +30,7 @@ class CircleToSearchVoiceService : VoiceInteractionService() {
 
     companion object {
         /** Live instance while the system has this service ready as the active assistant. */
+        @Volatile
         var instance: CircleToSearchVoiceService? = null
             private set
     }
@@ -46,6 +47,7 @@ class CircleToSearchVoiceService : VoiceInteractionService() {
     }
 
     override fun onShutdown() {
+        instance = null
         super.onShutdown()
         android.util.Log.d("CircleToSearchVoiceService", "VoiceService Shutdown")
     }

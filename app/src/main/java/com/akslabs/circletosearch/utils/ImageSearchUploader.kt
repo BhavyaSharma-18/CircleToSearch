@@ -130,7 +130,7 @@ object ImageSearchUploader {
               var f = document.createElement('form');
               f.method = 'POST';
               f.enctype = 'multipart/form-data';
-              f.action = 'https://lens.google.com/v3/upload?hl=${language}&re=df&st=' + Date.now() + '&ep=gsbubb';
+              f.action = 'https://lens.google.com/v3/upload?hl=${java.net.URLEncoder.encode(language, "UTF-8")}&re=df&st=' + Date.now() + '&ep=gsbubb';
               var fi = document.createElement('input');
               fi.type = 'file'; fi.name = 'encoded_image'; fi.style.display = 'none';
               f.appendChild(fi);
@@ -202,7 +202,7 @@ object ImageSearchUploader {
           .err { color: #c00; margin-top: 12px; max-width: 80vw; word-break: break-word; }
           .retry { margin-top: 12px; padding: 8px 16px; font-size: 14px; display: none; }
         </style></head>
-        <body><div class="msg">Uploading to $engineName…<div class="err" id="err"></div>
+        <body><div class="msg">Uploading to ${android.text.TextUtils.htmlEncode(engineName)}…<div class="err" id="err"></div>
         <button class="retry" id="retry" onclick="run()">Retry</button></div>
         <script>
           var ENGINE = ${JSONObject.quote(engineName)};

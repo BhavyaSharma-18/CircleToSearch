@@ -56,13 +56,23 @@ object QrScanner {
             }
         }
 
+        if (bitmap.isRecycled) return emptyList()
+        var ownedCopy: Bitmap? = null
         try {
-            val w = bitmap.width
-            val h = bitmap.height
+            val readableBitmap = if (
+                android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+                bitmap.config == Bitmap.Config.HARDWARE
+            ) {
+                bitmap.copy(Bitmap.Config.ARGB_8888, false).also { ownedCopy = it }
+            } else {
+                bitmap
+            }
+            val w = readableBitmap.width
+            val h = readableBitmap.height
 
             // Load pixels once
             val pixels = IntArray(w * h)
-            bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+            readableBitmap.getPixels(pixels, 0, w, 0, 0, w, h)
             val baseSource = RGBLuminanceSource(w, h, pixels)
 
             // Define all tiles for 3 levels of zoom
@@ -111,6 +121,8 @@ object QrScanner {
         } catch (e: Exception) {
             android.util.Log.e("CircleToSearch", "QrScanner: Fatal error in scanBitmapAll", e)
             return emptyList()
+        } finally {
+            ownedCopy?.recycle()
         }
     }
 
@@ -171,7 +183,7 @@ object QrScanner {
                 QrResult.Url(text, display)
             }
             text.startsWith("WIFI:", ignoreCase = true) -> parseWifi(text)
-            text.startsWith("tel:", ignoreCase = true) -> QrResult.Phone(text.removePrefix("tel:").trim())
+            text.startsWith("tel:", ignoreCase = true) -> QrResult.Phone(text.substring(4).trim())
             text.startsWith("BEGIN:VCARD", ignoreCase = true) -> parseVCard(text)
             text.startsWith("geo:", ignoreCase = true) -> parseGeo(text)
             text.matches(Regex("\\d{8,14}")) -> QrResult.Product(text)
@@ -195,7 +207,7 @@ object QrScanner {
 
     private fun parseGeo(text: String): QrResult {
         return try {
-            val coords = text.removePrefix("geo:").split(",")
+            val coords = text.substring(4).split(",")
             QrResult.GeoPoint(coords[0].toDouble(), coords[1].split("?")[0].toDouble())
         } catch (e: Exception) { QrResult.PlainText(text) }
     }

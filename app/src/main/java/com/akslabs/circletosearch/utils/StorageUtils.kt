@@ -18,7 +18,8 @@ object StorageUtils {
         try {
             val cacheDir = context.cacheDir
             if (cacheDir != null && cacheDir.isDirectory) {
-                deleteDir(cacheDir)
+                // Delete children only — keep the root cacheDir intact.
+                cacheDir.listFiles()?.forEach { child -> deleteDir(child) }
                 Log.d(TAG, "Application cache cleared successfully")
             }
         } catch (e: Exception) {

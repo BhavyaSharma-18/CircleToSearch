@@ -869,7 +869,8 @@ fun CircleToSearchScreen(
     // Search State
     var selectedEngine by remember(searchEngines) { mutableStateOf<SearchEngine>(searchEngines.first()) }
     var searchUrl by remember { mutableStateOf<String?>(null) }
-    var pageBackgroundColor by remember { mutableStateOf(Color.White) }
+    var isDarkMode by remember { mutableStateOf(uiPreferences.isDarkMode()) }
+    var pageBackgroundColor by remember { mutableStateOf(if (isDarkMode) Color(0xFF121212) else Color.White) }
     var refreshingEngine by remember { mutableStateOf<SearchEngine?>(null) }
     var isLoading by remember { mutableStateOf(false) }
     
@@ -878,7 +879,6 @@ fun CircleToSearchScreen(
     val initialDesktopMode = uiPreferences.isDesktopMode() // Global default
     var desktopModeEngines by remember { mutableStateOf<Set<SearchEngine>>(if(initialDesktopMode) searchEngines.toSet() else emptySet()) }
     
-    var isDarkMode by remember { mutableStateOf(uiPreferences.isDarkMode()) }
     var showGradientBorder by remember { mutableStateOf(uiPreferences.isShowGradientBorder()) }
     
     // Back gesture handler for QR sheet
@@ -905,8 +905,12 @@ fun CircleToSearchScreen(
 
     // Keep the tab strip background equal to the webpage's own background so
     // the sheet never shows a Material color that clashes with the page.
-    fun samplePageBackgroundColor(view: WebView?) {
+    fun samplePageBackgroundColor(view: WebView?, isInvertedDark: Boolean = false) {
         if (view == null) return
+        if (isInvertedDark) {
+            pageBackgroundColor = Color(0xFF121212)
+            return
+        }
         val js = "(function(){var b=getComputedStyle(document.body).backgroundColor;" +
             "if(b==='rgba(0, 0, 0, 0)'||b==='transparent'){b=getComputedStyle(document.documentElement).backgroundColor;}" +
             "return b;})()"
@@ -920,12 +924,11 @@ fun CircleToSearchScreen(
                     val b = m.groupValues[3].toInt() / 255f
                     val luminance = 0.2126f * r + 0.7152f * g + 0.0722f * b
                     // Accept the page's own color only when it's clearly white or
-                    // clearly dark. Mid-tones (the "greyish header" cases) fall
-                    // back to a clean white chrome.
+                    // clearly dark. Mid-tones fall back to the active theme default.
                     pageBackgroundColor = if (luminance > 0.88f || luminance < 0.18f) {
                         Color(red = r, green = g, blue = b)
                     } else {
-                        Color.White
+                        if (isDarkMode) Color(0xFF121212) else Color.White
                     }
                 }
             }
@@ -1177,47 +1180,91 @@ fun CircleToSearchScreen(
         }
     }
     
-    // Update WebViews when dark mode changes
+    // Hand off non-web schemes (tel:, mailto:, geo:, upi:, market:, intent://) to external apps.
+    fun handleExternalUrl(rawUrl: String?): Boolean {
+        if (rawUrl.isNullOrBlank()) return false
+        val scheme = android.net.Uri.parse(rawUrl).scheme?.lowercase(java.util.Locale.ROOT) ?: return false
+        if (scheme in setOf("http", "https", "about", "data", "blob", "javascript", "file")) {
+            return false
+        }
+        return try {
+            val intent = if (scheme == "intent") {
+                android.content.Intent.parseUri(rawUrl, android.content.Intent.URI_INTENT_SCHEME).apply {
+                    addCategory(android.content.Intent.CATEGORY_BROWSABLE)
+                    component = null
+                    selector = null
+                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            } else {
+                android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(rawUrl)).apply {
+                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            if (intent.resolveActivity(context.packageManager) != null) {
+                context.startActivity(intent)
+                true
+            } else if (scheme == "intent") {
+                val fallbackUrl = intent.getStringExtra("browser_fallback_url")
+                if (!fallbackUrl.isNullOrBlank()) {
+                    context.startActivity(
+                        android.content.Intent(
+                            android.content.Intent.ACTION_VIEW,
+                            android.net.Uri.parse(fallbackUrl),
+                        ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("CircleToSearch", "Unable to open external URI: $rawUrl", e)
+            true
+        }
+    }
+
+    // Idempotently add or remove the CSS invert dark-mode stylesheet without replacing WebViewClient.
+    fun applyDarkModeCss(view: WebView?, enabled: Boolean) {
+        if (view == null) return
+        val js = if (enabled) {
+            """
+                (function() {
+                    if (document.getElementById('cts-dark-mode')) return;
+                    var style = document.createElement('style');
+                    style.id = 'cts-dark-mode';
+                    style.innerHTML = `
+                        html { filter: invert(1) hue-rotate(180deg) !important; background: #000 !important; }
+                        img, video, [style*="background-image"] { filter: invert(1) hue-rotate(180deg) !important; }
+                    `;
+                    (document.head || document.documentElement).appendChild(style);
+                })()
+            """.trimIndent()
+        } else {
+            "(function(){var s=document.getElementById('cts-dark-mode');if(s&&s.parentNode)s.parentNode.removeChild(s);})()"
+        }
+        view.evaluateJavascript(js, null)
+    }
+
+    // Keep latest dark mode flag accessible inside long-lived WebViewClient instances.
+    val currentDarkMode by androidx.compose.runtime.rememberUpdatedState(isDarkMode)
+    var didInitialDarkModeSync by remember { mutableStateOf(false) }
+
+    // Update WebViews when dark mode changes without overwriting WebViewClient or reloading mid-upload.
     LaunchedEffect(isDarkMode) {
+        if (!didInitialDarkModeSync) {
+            didInitialDarkModeSync = true
+            return@LaunchedEffect
+        }
+        pageBackgroundColor = if (isDarkMode) Color(0xFF121212) else Color.White
         webViews.forEach { (engine, wv) ->
             try {
-                // Update WebViewClient for dark mode. AI-chat tabs (aiChatUrl !=
-                // null) never get the invert CSS — they have their own dark theme
-                // and inverting turns it light.
-                if (isDarkMode && engine.aiChatUrl == null) {
-                    wv.webViewClient = object : android.webkit.WebViewClient() {
-                        override fun onPageFinished(view: android.webkit.WebView?, url: String?) {
-                            super.onPageFinished(view, url)
-                            samplePageBackgroundColor(view)
-                            clearRefreshIfDone(view)
-                            maybeFixAiViewport(view, url)
-                            maybeInjectAiAutopost(view, url)
-                            val darkModeCSS = """
-                                (function() {
-                                    var style = document.createElement('style');
-                                    style.innerHTML = `
-                                        html { filter: invert(1) hue-rotate(180deg) !important; background: #000 !important; }
-                                        img, video, [style*="background-image"] { filter: invert(1) hue-rotate(180deg) !important; }
-                                    `;
-                                    document.head.appendChild(style);
-                                })()
-                            """.trimIndent()
-                            view?.evaluateJavascript(darkModeCSS, null)
-                        }
-                    }
-                } else {
-                    wv.webViewClient = object : android.webkit.WebViewClient() {
-                        override fun onPageFinished(view: android.webkit.WebView?, url: String?) {
-                            super.onPageFinished(view, url)
-                            samplePageBackgroundColor(view)
-                            clearRefreshIfDone(view)
-                            maybeFixAiViewport(view, url)
-                            maybeInjectAiAutopost(view, url)
-                        }
-                    }
-                }
-                wv.reload()
-                android.util.Log.d("CircleToSearch", "Dark mode changed to: $isDarkMode - Reloaded WebViews")
+                // AI-chat tabs (aiChatUrl != null) theme themselves; skip invert CSS.
+                val invert = isDarkMode && engine.aiChatUrl == null
+                applyDarkModeCss(wv, invert)
+                samplePageBackgroundColor(wv, isInvertedDark = invert)
+                android.util.Log.d("CircleToSearch", "Dark mode toggled to: $isDarkMode for ${engine.name}")
             } catch (e: Exception) {
                 android.util.Log.e("CircleToSearch", "Error updating dark mode", e)
             }
@@ -1779,6 +1826,11 @@ fun CircleToSearchScreen(
 
             // The tab strip tints itself to the loaded page's background.
             webViewClient = object : android.webkit.WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: android.webkit.WebResourceRequest?,
+                ): Boolean = handleExternalUrl(request?.url?.toString())
+
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     sampleWebSearchPageBg(view)
@@ -1965,7 +2017,12 @@ fun CircleToSearchScreen(
             }
             
             webViewClient = object : WebViewClient() {
-                
+
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: android.webkit.WebResourceRequest?,
+                ): Boolean = handleExternalUrl(request?.url?.toString())
+
                 override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                     super.onPageStarted(view, url, favicon)
                     if (url != null && url.contains("google.") && view != null) {
@@ -1989,7 +2046,8 @@ fun CircleToSearchScreen(
                 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
-                    samplePageBackgroundColor(view)
+                    val invertDark = currentDarkMode && engine.aiChatUrl == null
+                    samplePageBackgroundColor(view, isInvertedDark = invertDark)
                     clearRefreshIfDone(view)
                     // Direct-upload engines: once the results page has replaced the
                     // generated upload page (history grew past it), clear history
@@ -2070,20 +2128,10 @@ fun CircleToSearchScreen(
                             }
                         }, 4000)
                     }
-                    // Inject dark mode CSS if enabled. AI-chat tabs are skipped:
+                    // Inject or remove dark mode CSS idempotently. AI-chat tabs are skipped:
                     // they theme themselves and the invert hack turns them light.
-                    if (isDarkMode && engine.aiChatUrl == null) {
-                        val darkModeCSS = """
-                            (function() {
-                                var style = document.createElement('style');
-                                style.innerHTML = `
-                                    html { filter: invert(1) hue-rotate(180deg) !important; background: #000 !important; }
-                                    img, video, [style*="background-image"] { filter: invert(1) hue-rotate(180deg) !important; }
-                                `;
-                                document.head.appendChild(style);
-                            })()
-                        """.trimIndent()
-                        view?.evaluateJavascript(darkModeCSS, null)
+                    applyDarkModeCss(view, invertDark)
+                    if (invertDark) {
                         android.util.Log.d("CircleToSearch", "Dark mode CSS injected for: $url")
                     }
                 }
@@ -2218,12 +2266,20 @@ fun CircleToSearchScreen(
                 )
                 Spacer(modifier = Modifier.height(8.dp))
 
-                // Tabs - Polished UI
+                // Tabs - Polished UI (contrast derived from drawer background luminance)
+                val drawerBgIsDark =
+                    (0.2126f * pageBackgroundColor.red +
+                        0.7152f * pageBackgroundColor.green +
+                        0.0722f * pageBackgroundColor.blue) <= 0.5f
+                val drawerTabSelected = if (drawerBgIsDark) Color.White else Color(0xFF1B1B1F)
+                val drawerTabUnselected = if (drawerBgIsDark) Color.White.copy(alpha = 0.65f) else Color.Black.copy(alpha = 0.6f)
+                val drawerTabBorder = if (drawerBgIsDark) Color.White.copy(alpha = 0.45f) else Color.Black.copy(alpha = 0.3f)
+
                 ScrollableTabRow(
                     selectedTabIndex = searchEngines.indexOf(selectedEngine),
                     edgePadding = 16.dp,
                     containerColor = Color.Transparent,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    contentColor = if (drawerBgIsDark) Color.White else Color.Black,
                     divider = {},
                     indicator = {}
                 ) {
@@ -2256,11 +2312,11 @@ fun CircleToSearchScreen(
                                         )
                                         .border(
                                              width = 1.dp,
-                                             color = if(selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f) else Color.Transparent,
+                                             color = if (selected) drawerTabBorder else Color.Transparent,
                                              shape = RoundedCornerShape(16.dp)
                                         )
                                         .padding(horizontal = 16.dp, vertical = 8.dp),
-                                    color = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = if (selected) drawerTabSelected else drawerTabUnselected
                                 )
                             }
                         )
@@ -2276,8 +2332,8 @@ fun CircleToSearchScreen(
                     initializedEngines.clear() // Reset smart loading
                     autoLoadEngines = emptySet()
                     // Never carry the previous page's sampled tint into a new
-                    // search — start clean (white) until this page is sampled.
-                    pageBackgroundColor = Color.White
+                    // search — reset to the active theme default until sampled.
+                    pageBackgroundColor = if (isDarkMode) Color(0xFF121212) else Color.White
                     // Do NOT destroy webviews here to keep them cached if possible? 
                     // PROBABLY safer to destroy to avoid stale state from previous searches.
                     webViews.values.forEach { 

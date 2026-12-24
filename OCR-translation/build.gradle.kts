@@ -387,7 +387,7 @@ dependencies {
     implementation(libs.androidx.graphics.path)
     implementation(libs.kotlinx.serialization.json)
     implementation("com.github.yalantis:ucrop:2.2.11")
-    implementation("net.java.dev.jna:jna:5.14.0@aar")
+    implementation("net.java.dev.jna:jna:${libs.versions.jna.get()}@aar")
     implementation(libs.androidx.camera.core)
     implementation(libs.androidx.camera.camera2)
     implementation(libs.androidx.camera.lifecycle)

@@ -84,10 +84,13 @@ object ImageUtils {
             
             if (imageUri == null) return false
 
-            contentResolver.openOutputStream(imageUri).use { out ->
-                if (out != null) {
-                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-                }
+            val wrote = contentResolver.openOutputStream(imageUri)?.use { out ->
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            } ?: false
+
+            if (!wrote) {
+                contentResolver.delete(imageUri, null, null)
+                return false
             }
 
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
@@ -180,6 +183,16 @@ object ImageUtils {
             android.media.ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
             android.media.ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
             android.media.ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+            android.media.ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            android.media.ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.postRotate(90f)
+                matrix.postScale(-1f, 1f)
+            }
+            android.media.ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.postRotate(270f)
+                matrix.postScale(-1f, 1f)
+            }
             else -> return bitmap
         }
         return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
